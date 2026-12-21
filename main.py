@@ -263,7 +263,7 @@ def login_user(user: UserLogin):
     
     stored_password = user_data[2]  # Assuming password is the third column
     ph = PasswordHash()
-    if not ph.verify(stored_password, user.password):
+    if not ph.verify(user.password, stored_password):
         raise HTTPException(status_code=400, detail="Invalid username or password")
     
     access_token = create_access_token({"sub": user.username, "role": "user"})
@@ -322,7 +322,7 @@ def login_admin(admin: AdminLogin):
     ).fetchone()
     if not admin_data:
         raise HTTPException(status_code=400, detail="Invalid username or password")
-    if not PasswordHash().verify(admin_data[2], admin.password):
+    if not PasswordHash().verify(admin.password, admin_data[2]):
         raise HTTPException(status_code=400, detail="Invalid username or password")
 
     token = create_access_token({"sub": admin_data[1], "role": "admin"})
@@ -351,7 +351,7 @@ def login_staff(staff: StaffLogin):
     ).fetchone()
     if not staff_data:
         raise HTTPException(status_code=400, detail="Invalid username or password")
-    if not PasswordHash().verify(staff_data[2], staff.password):
+    if not PasswordHash().verify(staff.password, staff_data[2]):
         raise HTTPException(status_code=400, detail="Invalid username or password")
 
     token = create_access_token({"sub": staff_data[1], "role": "staff"})
