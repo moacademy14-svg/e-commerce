@@ -163,7 +163,7 @@ class ProductUpdate(BaseModel):
     min_quantity: int
 
 # ------------------creat-tokens-----------------------
-SECRET_KEY = "sokar.w.laban_secret_key"
+SECRET_KEY = "e-commerce_secret_key"
 ALGORITHM = "HS256"
 
 
