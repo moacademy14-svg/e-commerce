@@ -173,7 +173,48 @@ def create_access_token(data: dict):
     return token
 
 
-@app.post("/upload-image")
+def requires_admin(
+    credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
+):
+    try:
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token has expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    if payload.get("role") != "admin" or not payload.get("sub"):
+        raise HTTPException(status_code=403, detail="Admin privileges required")
+    return payload
+
+
+def requires_staff(
+    credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
+):
+    try:
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token has expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    if payload.get("role") != "staff" or not payload.get("sub"):
+        raise HTTPException(status_code=403, detail="Staff privileges required")
+    return payload
+
+
+def requires_user(
+    credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
+):
+    try:
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    if payload.get("role") != "user" or not payload.get("sub"):
+        raise HTTPException(status_code=403, detail="User privileges required")
+    return payload
+
+@app.post("/upload-image" , dependencies=[Depends(requires_admin)])
 def upload_image(image: UploadFile = File(...)):
     if not image.content_type or not image.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Please upload an image file.")
@@ -225,11 +266,11 @@ def login_user(user: UserLogin):
     if not ph.verify(stored_password, user.password):
         raise HTTPException(status_code=400, detail="Invalid username or password")
     
-    access_token = create_access_token({"sub": user.username})
+    access_token = create_access_token({"sub": user.username, "role": "user"})
     return {"access_token": access_token, "token_type": "bearer"}
 
 # edit user
-@app.put("/edit-user/{user_id}")
+@app.put("/edit-user/{user_id}" , dependencies=[Depends(requires_admin)])
 def edit_user(user_id: int, user: UserCreate):
     hashed_password = hash_password(user.password)
     try:
@@ -243,7 +284,7 @@ def edit_user(user_id: int, user: UserCreate):
         raise HTTPException(status_code=400, detail="Username or email already exists")
     
 # delete user
-@app.delete("/delete-user/{user_id}")
+@app.delete("/delete-user/{user_id}" , dependencies=[Depends(requires_admin)])
 def delete_user(user_id: int):
     conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
     conn.commit()
@@ -253,7 +294,14 @@ def delete_user(user_id: int):
 
 #----------------------authentication for admins-----------------------
 @app.post("/register-admin")
-def register_admin(admin: AdminCreate):
+def register_admin(
+    admin: AdminCreate,
+    credentials: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)),
+):
+    if conn.execute("SELECT 1 FROM admin LIMIT 1").fetchone():
+        if credentials is None:
+            raise HTTPException(status_code=401, detail="Admin token required")
+        requires_admin(credentials)
     hashed_password = hash_password(admin.password)
     try:
         conn.execute(
@@ -281,38 +329,8 @@ def login_admin(admin: AdminLogin):
     return {"access_token": token, "token_type": "bearer"}
 
 
-def requires_admin(
-    credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
-):
-    try:
-        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Token has expired")
-    except jwt.InvalidTokenError:
-        raise HTTPException(status_code=401, detail="Invalid token")
-
-    if payload.get("role") != "admin" or not payload.get("sub"):
-        raise HTTPException(status_code=403, detail="Admin privileges required")
-    return payload
-
-
-def requires_staff(
-    credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
-):
-    try:
-        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Token has expired")
-    except jwt.InvalidTokenError:
-        raise HTTPException(status_code=401, detail="Invalid token")
-
-    if payload.get("role") != "staff" or not payload.get("sub"):
-        raise HTTPException(status_code=403, detail="Staff privileges required")
-    return payload
-
-
 #----------------------authentication for staff-----------------------
-@app.post("/register-staff")
+@app.post("/register-staff" , dependencies=[Depends(requires_admin)])
 def register_staff(staff: StaffCreate):
     hashed_password = hash_password(staff.password)
     try:
@@ -345,7 +363,7 @@ def staff_only(payload: dict = Depends(requires_staff)):
         raise HTTPException(status_code=403, detail="Staff privileges required")
     return {"message": "Welcome, staff member!"}    
 
-@app.delete("/delete-staff/{staff_id}")
+@app.delete("/delete-staff/{staff_id}" , dependencies=[Depends(requires_admin)])
 def delete_staff(staff_id: int):
     conn.execute("DELETE FROM staff WHERE id = ?", (staff_id,))
     conn.commit()
@@ -353,7 +371,7 @@ def delete_staff(staff_id: int):
 
 #----------------------end_point_for_products--------------------
 #---------------add_product----------------------
-@app.post("/add-product")   
+@app.post("/add-product" , dependencies=[Depends(requires_admin)])   
 def add_product(product: ProductCreate):
     try:
         conn.execute(
@@ -373,7 +391,7 @@ def get_products():
     return {"products": products}
 
 #----------------edit_product--------------------
-@app.put("/edit-product/{product_id}")
+@app.put("/edit-product/{product_id}" , dependencies=[Depends(requires_admin)])
 def edit_product(product_id: int, product: ProductUpdate):
     conn.execute(
         "UPDATE products SET img_url = ?, price = ?, selling_price = ?, description = ?, category = ?, quantity = ?, min_quantity = ? WHERE id = ?",
@@ -383,7 +401,7 @@ def edit_product(product_id: int, product: ProductUpdate):
     return {"message": "Product updated successfully"}
 
 #----------------delete_product--------------------
-@app.delete("/delete-product/{product_id}")
+@app.delete("/delete-product/{product_id}" , dependencies=[Depends(requires_admin)])
 def delete_product(product_id: int):
     conn.execute("DELETE FROM products WHERE id = ?", (product_id,))
     conn.commit()
@@ -392,7 +410,10 @@ def delete_product(product_id: int):
 #------------------end_point_for_orders--------------------
 #----------------add_order----------------------
 @app.post("/add-order")
-def add_order(order: OrderCreate):
+def add_order(order: OrderCreate, payload: dict = Depends(requires_user)):
+    user = conn.execute("SELECT id FROM users WHERE username = ?", (payload["sub"],)).fetchone()
+    if not user or user[0] != order.user_id:
+        raise HTTPException(status_code=403, detail="Order must belong to the logged in user")
     try:
         conn.execute(
             "INSERT INTO orders (user_id, product_id, quantity, total_price, date , order_status) VALUES (?, ?, ?, ?, ?, ?)",
@@ -405,14 +426,14 @@ def add_order(order: OrderCreate):
     
     
 #-------------------get_orders----------------------
-@app.get("/get-orders")
+@app.get("/get-orders" , dependencies=[Depends(requires_admin)])
 def get_orders():
     cursor = conn.execute("SELECT * FROM orders")
     orders = cursor.fetchall()
     return {"orders": orders}
 
 #----------------edit_order--------------------
-@app.put("/edit-order/{order_id}")
+@app.put("/edit-order/{order_id}" , dependencies=[Depends(requires_admin)])
 def edit_order(order_id: int, order: OrderUpdate):
     conn.execute(
         "UPDATE orders SET user_id = ?, product_id = ?, quantity = ?, total_price = ?, date = ?, order_status = ? WHERE id = ?",
@@ -422,7 +443,7 @@ def edit_order(order_id: int, order: OrderUpdate):
     return {"message": "Order updated successfully"}
 
 #----------------delete_order--------------------
-@app.delete("/delete-order/{order_id}")
+@app.delete("/delete-order/{order_id}" , dependencies=[Depends(requires_admin)])
 def delete_order(order_id: int):
     conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
     conn.commit()
