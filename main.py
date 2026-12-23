@@ -179,7 +179,7 @@ def requires_admin(
     credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
 ):
     try:
-        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp"]})
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token has expired")
     except jwt.InvalidTokenError:
@@ -327,7 +327,7 @@ def login_admin(admin: AdminLogin):
     if not password_hasher.verify(admin.password, admin_data[2]):
         raise HTTPException(status_code=400, detail="Invalid username or password")
 
-    token = create_access_token({"sub": admin_data[1], "role": "admin"})
+    token = create_access_token({"sub": admin_data[1], "role": "admin", "exp": datetime.now(timezone.utc) + timedelta(minutes=90)})
     return {"access_token": token, "token_type": "bearer"}
 
 
