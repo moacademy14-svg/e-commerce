@@ -38,9 +38,42 @@ conn.execute("""
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         username TEXT NOT NULL UNIQUE,
         password TEXT NOT NULL,
-        email TEXT NOT NULL UNIQUE
+        email TEXT NOT NULL UNIQUE,
+        role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin'))
     )             
     """)
+# Use the users table for both users and admins.
+conn.execute("BEGIN IMMEDIATE")
+try:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    if "role" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin'))")
+
+    legacy_admin = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'admin'"
+    ).fetchone()
+    if legacy_admin:
+        for username, password, email in conn.execute(
+            "SELECT username, password, email FROM admin"
+        ).fetchall():
+            existing = conn.execute(
+                "SELECT username, password, email FROM users WHERE username = ? OR email = ?",
+                (username, email),
+            ).fetchall()
+            if existing:
+                if existing != [(username, password, email)]:
+                    raise RuntimeError("Admin migration conflict in users table; resolve duplicate username or email first")
+                conn.execute("UPDATE users SET role = 'admin' WHERE username = ?", (username,))
+            else:
+                conn.execute(
+                    "INSERT INTO users (username, password, email, role) VALUES (?, ?, ?, 'admin')",
+                    (username, password, email),
+                )
+        conn.execute("DROP TABLE admin")
+    conn.commit()
+except Exception:
+    conn.rollback()
+    raise
 # -----------------------staff tabel------------------------------
 conn.execute("""
     CREATE TABLE IF NOT EXISTS staff (
@@ -79,22 +112,22 @@ conn.execute("""
         FOREIGN KEY (product_id) REFERENCES products(id)
     )             
     """)
-# -----------------------Admin tabel------------------------------
-conn.execute("""
-    CREATE TABLE IF NOT EXISTS admin (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        username TEXT NOT NULL UNIQUE,
-        password TEXT NOT NULL,
-        email TEXT NOT NULL UNIQUE
-    )             
-    """)
-
-
 # ------------Create a Pydantic model ----------------------------
 class UserCreate(BaseModel):
     username: str
     password: str
     email: str
+
+
+class AdminCreate(BaseModel):
+    username: str
+    password: str
+    email: str
+
+
+class AdminLogin(BaseModel):
+    username: str
+    password: str
 
 
 class UserLogin(BaseModel):
@@ -142,15 +175,6 @@ class OrderUpdate(BaseModel):
     date: str
     order_status: str
 
-class AdminCreate(BaseModel):
-    username: str
-    password: str
-    email: str
-
-
-class AdminLogin(BaseModel):
-    username: str
-    password: str
 
 
 class ProductUpdate(BaseModel):
@@ -163,7 +187,9 @@ class ProductUpdate(BaseModel):
     min_quantity: int
 
 # ------------------creat-tokens-----------------------
-SECRET_KEY = "e-commerce_secret_key"
+load_dotenv(Path(__file__).with_name(".env"))
+SECRET_KEY = os.environ["JWT_SECRET_KEY"]
+ADMIN_SETUP_TOKEN = os.environ["ADMIN_SETUP_TOKEN"]
 ALGORITHM = "HS256"
 
 
@@ -177,7 +203,7 @@ def requires_admin(
     credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
 ):
     try:
-        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp", "sub", "role"]})
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token has expired")
     except jwt.InvalidTokenError:
@@ -185,6 +211,8 @@ def requires_admin(
 
     if payload.get("role") != "admin" or not payload.get("sub"):
         raise HTTPException(status_code=403, detail="Admin privileges required")
+    if not conn.execute("SELECT 1 FROM users WHERE username = ? AND role = 'admin'", (payload["sub"],)).fetchone():
+        raise HTTPException(status_code=401, detail="Admin account not found")
     return payload
 
 
@@ -255,7 +283,7 @@ def register_user(user: UserCreate):
 @app.post("/login-user")
 def login_user(user: UserLogin):
     cursor = conn.execute(
-        "SELECT * FROM users WHERE username = ?", (user.username,)
+        "SELECT id, username, password, email FROM users WHERE username = ? AND role = 'user'", (user.username,)
     )
     user_data = cursor.fetchone()
     if not user_data:
@@ -293,40 +321,6 @@ def delete_user(user_id: int):
 
 
 #----------------------authentication for admins-----------------------
-@app.post("/register-admin")
-def register_admin(
-    admin: AdminCreate,
-    credentials: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)),
-):
-    if conn.execute("SELECT 1 FROM admin LIMIT 1").fetchone():
-        if credentials is None:
-            raise HTTPException(status_code=401, detail="Admin token required")
-        requires_admin(credentials)
-    hashed_password = hash_password(admin.password)
-    try:
-        conn.execute(
-            "INSERT INTO admin (username, password, email) VALUES (?, ?, ?)",
-            (admin.username, hashed_password, admin.email),
-        )
-        conn.commit()
-        return {"message": "Admin registered successfully"}
-    except sqlite3.IntegrityError:
-        raise HTTPException(status_code=400, detail="Username or email already exists")
-
-
-@app.post("/login-admin")
-def login_admin(admin: AdminLogin):
-    admin_data = conn.execute(
-        "SELECT id, username, password FROM admin WHERE username = ?",
-        (admin.username,),
-    ).fetchone()
-    if not admin_data:
-        raise HTTPException(status_code=400, detail="Invalid username or password")
-    if not PasswordHash().verify(admin.password, admin_data[2]):
-        raise HTTPException(status_code=400, detail="Invalid username or password")
-
-    token = create_access_token({"sub": admin_data[1], "role": "admin"})
-    return {"access_token": token, "token_type": "bearer"}
 
 
 #----------------------authentication for staff-----------------------
@@ -448,3 +442,49 @@ def delete_order(order_id: int):
     conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
     conn.commit()
     return {"message": "Order deleted successfully"}
+
+@app.post("/register-admin")
+def register_admin(
+    admin: AdminCreate,
+    setup_token: str | None = Header(default=None, alias="X-Admin-Setup-Token"),
+    credentials: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)),
+):
+    if conn.execute("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").fetchone():
+        if credentials is None:
+            raise HTTPException(status_code=401, detail="Admin token required")
+        requires_admin(credentials)
+    elif not setup_token or not secrets.compare_digest(setup_token, ADMIN_SETUP_TOKEN):
+        raise HTTPException(status_code=403, detail="Valid setup token required")
+
+    try:
+        conn.execute(
+            "INSERT INTO users (username, password, email, role) VALUES (?, ?, ?, 'admin')",
+            (admin.username, hash_password(admin.password), admin.email),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=400, detail="Username or email already exists")
+    return {"message": "Admin registered successfully"}
+
+
+@app.post("/login-admin")
+def login_admin(admin: AdminLogin):
+    row = conn.execute(
+        "SELECT username, password FROM users WHERE username = ? AND role = 'admin'", (admin.username,)
+    ).fetchone()
+    if not row or not PasswordHash().verify(admin.password, row[1]):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    now = datetime.now(timezone.utc)
+    token = create_access_token({
+        "sub": row[0],
+        "role": "admin",
+        "iat": now,
+        "exp": now + timedelta(minutes=60),
+    })
+    return {"access_token": token, "token_type": "bearer", "expires_in": 3600}
+
+
+@app.get("/admin-me")
+def admin_me(payload: dict = Depends(requires_admin)):
+    return {"username": payload["sub"], "role": payload["role"]}
