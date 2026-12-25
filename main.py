@@ -33,6 +33,17 @@ cloudinary.config(
 conn = sqlite3.connect("database.db", check_same_thread=False)
 app = FastAPI()
 
+# Browser clients may call the public API from any deployed frontend domain.
+# Authentication remains enforced by each endpoint; clients use Bearer tokens,
+# so cookie credentials are intentionally disabled.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 # ------------tabels----------------
 # -----------------------users tabel------------------------------
 conn.execute("""
